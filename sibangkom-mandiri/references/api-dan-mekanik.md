@@ -18,7 +18,7 @@ saat 401 "Token is expired".
 | GET | `/learning/api/belajar-mandiri/courses/<slug>` | struktur konten kelas |
 | GET | `/learning/api/belajar-mandiri/files/view?fileName=...` | file PDF (202 + blob) |
 | PUT | `/trans/api/progress/finished` | tandai lesson selesai. Body: `{lessonGuid, moduleGuid, courseGuid}` |
-| POST | `/learning/api/belajar-mandiri/quiz/check-answer?enrollmentGuid=<uuid>&lastQuiz=<bool>` | submit kuis. Body: `[{quizGuid, selectedAnswer, progressGuid}]` (`progressGuid` = guid lesson kuis) |
+| POST | `/learning/api/belajar-mandiri/quiz/check-answer?enrollmentGuid=<uuid>&lastQuiz=<bool>` | submit kuis. Body: `[{quizGuid, selectedAnswer, progressGuid}]` (`progressGuid` = guid lesson kuis). UI memanggilnya **dua kali** per klik (yang pertama tanpa `enrollmentGuid`, sering 500) — yang menentukan adalah yang `lastQuiz=<bool>` + `enrollmentGuid` |
 | POST | `/trans/api/comment/submit` | ulasan. Body: `{uuidEnrollment, rating, commentText}` — **tanya user dulu** |
 | POST | `/trans/api/enroll/<uuidEnrollment>/generate-certificate-number` | generate sertifikat — **tanya user dulu** |
 
@@ -63,22 +63,64 @@ async () => {
   return { st: c.scrollTop, sh: c.scrollHeight, ch: c.clientHeight }; }
 ```
 
-### VIDEO: mainkan lalu lompat ke akhir
+### VIDEO: mainkan lalu biarkan sampai habis (paling andal)
 1) klik tombol play di dalam iframe (snapshot menembus iframe: ref `button "Play video"`),
-2) lalu:
+2) poll sampai tombol next aktif:
 ```js
-() => { const f = document.querySelector('iframe[title]');   // iframe YouTube
-  f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'mute', args: '' }), '*');
-  f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [231, true] }), '*');
+() => { const b = [...document.querySelectorAll('button')].find(x => x.textContent.includes('Materi Selanjutnya'));
+  return { btnDisabled: b ? b.disabled : 'none' }; }
+```
+
+Alternatif cepat (berisiko — lihat catatan di bawah):
+```js
+() => { const f = document.querySelector('iframe[title]');
+  f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'seekTo', args: [199, true] }), '*');
   f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: 'playVideo', args: '' }), '*');
   return 'sent'; }
 ```
-Cek keberhasilan dengan `document.querySelectorAll('button')` → tombol
-"Materi Selanjutnya" tidak lagi `disabled`.
+**Catatan penting (terbukti 2026-12):** `postMessage` `mute`/`seekTo` sering **mematikan**
+player YouTube di embed ini — iframe jadi kosong/hitam, snapshot iframe hanya menyisakan
+`generic "YouTube Video Player"`, dan event `ended` tidak pernah datang sehingga tombol
+next tetap `disabled`. Kalau itu terjadi: reload halaman lesson, masuk lagi ke video, dan
+putar penuh tanpa postMessage. **Jangan** kirim `{"event":"listening","id":...}`: widget
+memindahkan channel pesannya ke id itu, komponen `YT.Player` berhenti menerima `onStateChange`.
 
-**Jangan** kirim `{"event":"listening","id":"..."}`: widget YouTube memindahkan channel
-pesannya ke id itu, komponen `YT.Player` berhenti menerima `onStateChange`, dan player
-dapat mati (frame hitam) tanpa event `ended`.
+### Cek durasi video YouTube dari shell
+```bash
+curl -s -A "Mozilla/5.0" "https://www.youtube.com/watch?v=<VIDEO_ID>" | grep -o '"lengthSeconds":"[0-9]*"' | head -1
+```
+
+### QUIZ: jawab semua soal sekaligus (timer 2 menit)
+```js
+() => {
+  const answers = [ /* teks pilihan/awalan teks, urut Pertanyaan 1..N */ ];
+  const groups = [...document.querySelectorAll('[role=radiogroup]')];
+  const log = [];
+  groups.forEach((g, i) => {
+    const opts = [...g.querySelectorAll('.v-selection-control')];
+    const hit = opts.find(o => (o.innerText || '').trim().startsWith(answers[i]));
+    if (!hit) { log.push(i + ':MISS'); return; }
+    const input = hit.querySelector('input');
+    (input || hit).click();
+    log.push(i + ':' + (hit.innerText || '').trim().slice(0, 28));
+  });
+  return { groups: groups.length, log };
+}
+```
+Tanda semua terjawab: tombol "Selesai" tidak lagi `disabled` (penghitung "N/M soal terjawab"
+muncul hanya saat masih ada yang kosong).
+
+### Baca skor kuis dari state Pinia (setelah dialog skor lewat)
+```js
+() => { const app = document.querySelector('#__nuxt').__vue_app__;
+  const pinia = app.config.globalProperties.$pinia;
+  return pinia.state.value.belajarMandiri.resultQuiz; }
+// → { score: 90, isPassed: true, correctAnswer: 9, wrongAnswer: 1, passingGrade: 70.1 }
+```
+
+### Cek status sertifikat (tanpa generate)
+Field di GET detail: `hasPassedQuiz`, `certificateStatus` (mis. `PENDING`),
+`hasGeneratedSertifikat`, `certificateNumber`, `comment.rating` (0 = belum diulas).
 
 ### Kirim ulang progres (kalau PUT dari UI kena 500/503)
 ```js

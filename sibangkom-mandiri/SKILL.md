@@ -29,6 +29,9 @@ dan klik itu yang mengirim progres ke server. `progress 100` = semua lesson `isD
 4. **Verifikasi** dengan membaca `progress` dan `isDone` dari endpoint detail
    (lihat `references/api-dan-mekanik.md`), bukan dari tampilan saja.
 5. **Laporkan** ke user: kelas apa, tiap materi, jawaban & skor kuis, progres akhir.
+   Skor kuis bisa dibaca dari state Pinia walau dialog skornya sudah lewat:
+   `document.querySelector('#__nuxt').__vue_app__.config.globalProperties.$pinia.state.value.belajarMandiri.resultQuiz`
+   → `{score, isPassed, correctAnswer, wrongAnswer, passingGrade}`.
 
 ## Per tipe lesson
 - **PDF** — pdf.js merender ke `.pdf-canvas` di dalam `.pdf-scroll-container`. Dianggap
@@ -36,13 +39,22 @@ dan klik itu yang mengirim progres ke server. `progress 100` = semua lesson `isD
   pendek (tidak ada overflow), set `scrollTop = scrollHeight` lalu dispatch event `scroll`;
   tombol "Materi Selanjutnya" langsung aktif.
 - **VIDEO** — embed YouTube lewat `YT.Player`; `video-finished` hanya terpicu pada state `0`
-  (ended). Snapshot bisa menembus iframe: klik `button "Play video"` di dalamnya, lalu
-  `postMessage` `seekTo` ke dekat akhir supaya cepat selesai. **Jangan** mengirim
-  `{"event":"listening"}` — itu merebut channel pesan widget, komponen berhenti menerima
-  state, dan player bisa mati (frame hitam) tanpa event ended.
-- **QUIZ** — radio group per soal; tombol "Selesai" aktif hanya kalau semua soal terjawab.
-  Ada timer 2 menit di `localStorage` (`quiz_end_time`, `quiz_duration`) — kerjakan cepat.
-  Setelah submit muncul dialog skor (passing grade 70,01) → "Lanjut" → halaman review.
+  (ended). Snapshot bisa menembus iframe: klik `button "Play video"` di dalamnya.
+  **Cara paling andal: biarkan video diputar sampai habis** (video LAN biasanya 3–4 menit;
+  cek durasi lewat `curl -s -A "Mozilla/5.0" https://www.youtube.com/watch?v=<id> | grep -o '"lengthSeconds":"[0-9]*"'`),
+  lalu poll tombol "Materi Selanjutnya" sampai tidak `disabled`.
+  `postMessage` (`mute`/`seekTo`) **sering mematikan player** (frame hitam, iframe kosong,
+  tanpa event `ended`) → tombol tetap disabled; kalau itu terjadi, reload halaman lalu
+  ulangi tanpa postMessage. Jangan kirim `{"event":"listening"}` — itu merebut channel
+  pesan widget sehingga komponen berhenti menerima `onStateChange`.
+- **QUIZ** — radio group per soal; tombol "Selesai" aktif hanya kalau semua soal terjawab
+  (penghitung "N/M soal terjawab" hilang saat lengkap). Ada timer 2 menit di `localStorage`
+  (`quiz_end_time`, `quiz_duration`), jadi **jangan klik satu-satu**: jawab semua dalam satu
+  `browser_evaluate` (klik `input` di dalam `.v-selection-control` milik tiap `[role=radiogroup]`;
+  snipet di referensi). Setelah submit muncul dialog skor → "Lanjut" → halaman review.
+  Passing grade ±70 (10 soal ⇒ minimal 8 benar). Data soal bisa cacat (pernah ada dua pilihan
+  yang teksnya identik) — kalau begitu, jawaban itu berisiko salah; masih aman kalau total
+  benar ≥ 8.
 - **TEXT / SCORM** — langsung next.
 
 ## Kalau API bermasalah (sering)
@@ -63,7 +75,8 @@ endpoint yang sama). Gejalanya: skeleton "Loading..." lama, lalu layar
 - **Kuis adalah asesmen milik user.** Kerjakan hanya jika user memang minta; laporkan
   jawaban yang kamu pilih dan skornya supaya user bisa menilai sendiri.
 - **"Beri Ulasan" (rating + komentar) dan generate sertifikat: tanya dulu.** Jangan mengarang
-  ulasan atas nama user.
+  ulasan atas nama user. Status sertifikat bisa dicek tanpa generate: field `hasPassedQuiz`,
+  `certificateStatus` (`PENDING`/…), `hasGeneratedSertifikat` di endpoint detail.
 - Login/OTP/captcha → berhenti, minta user mengerjakan di layar neko.
 - Jangan menyalin token dari `localStorage` ke file/log/chat. Pakai hanya di dalam
   `browser_evaluate` di halaman itu.
